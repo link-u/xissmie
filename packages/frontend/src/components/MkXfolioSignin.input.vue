@@ -14,54 +14,24 @@ SPDX-License-Identifier: AGPL-3.0-only
 			</div>
 
 				<MkButton full rounded gradate data-testid="xissmie-signin-with-xfolio" type="a" :href="`${xfolioUrlOrigin}/mypage/xissmie_setting?from_xissmie=yes`" style="padding: 10px">{{ "クロスフォリオでログインする" }}</MkButton>
-
-			<MkButton :class="$style.mainAction" full rounded data-testid="xissmie-signin-with-password" @click="signin()">{{ "ID/PASSでログインする" }}</MkButton>
-			<MkLink :url="`${xfolioUrlOrigin}/mypage/xissmie_setting`" data-testid="xissmie-signin-find-credentials">{{ "クロスフォリオでID/PASSを調べる" }}</MkLink>
 		</div>
 	</div>
 </div>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue';
-import { toUnicode } from 'punycode.js';
-
-import { query, extractDomain } from '@@/js/url.js';
-import { host as configHost, xfolioUrlOrigin } from '@@/js/config.js';
+import { xfolioUrlOrigin } from '@@/js/config.js';
 import type { OpenOnRemoteOptions } from '@/utility/please-login.js';
-import { i18n } from '@/i18n.js';
-import * as os from '@/os.js';
 
 import MkButton from '@/components/MkButton.vue';
-import MkLink from '@/components/MkLink.vue';
-import XPassSigninDialog from '@/components/MkSigninDialog.vue';
 
-const props = withDefaults(defineProps<{
+withDefaults(defineProps<{
 	message?: string,
 	openOnRemote?: OpenOnRemoteOptions,
 }>(), {
 	message: '',
 	openOnRemote: undefined,
 });
-
-const emit = defineEmits<{
-	(ev: 'usernameSubmitted', v: string): void;
-	(ev: 'passkeyClick', v: MouseEvent): void;
-}>();
-
-const host = toUnicode(configHost);
-
-const username = ref('');
-
-function signin() {
-	const { dispose } = os.popup(XPassSigninDialog, {
-		autoSet: true,
-	}, {
-		closed: () => dispose(),
-	});
-}
-
-//#endregion
 </script>
 
 <style lang="scss" module>
@@ -126,7 +96,4 @@ function signin() {
 	transform: translateX(-50%);
 }
 
-.mainAction {
-	line-height: 28px;
-}
 </style>

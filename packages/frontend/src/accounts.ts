@@ -199,7 +199,7 @@ export async function switchAccount(host: string, id: string) {
 	if (token) {
 		login(token);
 	} else {
-		const { dispose } = popup(defineAsyncComponent(() => import('@/components/MkSigninDialog.vue')), {}, {
+		const { dispose } = popup(defineAsyncComponent(() => import('@/components/MkXfolioSigninDialog.vue')), {}, {
 			done: async (res: Misskey.entities.SigninFlowResponse & { finished: true }) => {
 				store.set('accountTokens', { ...store.s.accountTokens, [host + '/' + res.id]: res.i });
 				login(res.i);
@@ -257,9 +257,7 @@ export async function getAccountMenu(opts: {
 				text: username,
 				active: opts.active != null ? opts.active === id : false,
 				action: async () => {
-					const { dispose } = popup(defineAsyncComponent(() => import('@/components/MkSigninDialog.vue')), {
-						initialUsername: username,
-					}, {
+					const { dispose } = popup(defineAsyncComponent(() => import('@/components/MkXfolioSigninDialog.vue')), {}, {
 						done: async (res: Misskey.entities.SigninFlowResponse & { finished: true }) => {
 							store.set('accountTokens', { ...store.s.accountTokens, [host + '/' + res.id]: res.i });
 
@@ -343,7 +341,7 @@ export async function getAccountMenu(opts: {
 
 export function getAccountWithSigninDialog(): Promise<{ id: string, token: string } | null> {
 	return new Promise((resolve) => {
-		const { dispose } = popup(defineAsyncComponent(() => import('@/components/MkSigninDialog.vue')), {}, {
+		const { dispose } = popup(defineAsyncComponent(() => import('@/components/MkXfolioSigninDialog.vue')), {}, {
 			done: async (res: Misskey.entities.SigninFlowResponse & { finished: true }) => {
 				const user = await fetchAccount(res.i, res.id, true);
 				await addAccount(host, user, res.i);
