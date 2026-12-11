@@ -88,23 +88,11 @@ export async function openSigninChooser(page: Page): Promise<void> {
 	await page.getByTestId('xissmie-signin-page').waitFor({ state: 'visible', timeout: 10_000 });
 }
 
-/** ログイン方法選択ダイアログから「ID/PASSでログインする」を選び、ユーザー名入力まで進める */
-export async function openPasswordSignin(page: Page): Promise<void> {
-	await openSigninChooser(page);
-	await page.getByTestId('xissmie-signin-with-password').click();
-	await page.getByTestId('signin-page-input').waitFor({ state: 'visible', timeout: 10_000 });
-}
-
-/** ID/PASS でログインする(本家の signIn に相当) */
-export async function signIn(page: Page, username: string, password: string): Promise<void> {
-	await openPasswordSignin(page);
-	await locateMkInput(page, 'signin-username').fill(username);
-	await page.keyboard.press('Enter');
-	await page.getByTestId('signin-page-password').waitFor({ state: 'visible', timeout: 10_000 });
-	await locateMkInput(page, 'signin-password').fill(password);
-	const signinResponse = waitApiResponse(page, '/api/signin-flow');
-	await page.keyboard.press('Enter');
-	await signinResponse;
+/** ワンタイムトークンでログインする。ID/PASS ログインは廃止済み。 */
+export async function signIn(page: Page, admin: RegisteredUser, user: RegisteredUser): Promise<void> {
+	const token = await getLoginToken(admin, user.id);
+	await submitXfolioLoginForm(page, token);
+	await page.waitForURL(`${BASE_URL}/timeline`, { timeout: 30_000 });
 }
 
 /**

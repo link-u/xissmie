@@ -7,7 +7,9 @@ process.env.NODE_ENV = 'test';
 
 import * as assert from 'node:assert';
 import { describe, beforeAll, test } from 'vitest';
-import { api, failedApiCall, relativeFetch, signup } from '../../utils.js';
+import { api, failedApiCall, initTestDb, relativeFetch, signup } from '../../utils.js';
+import { PASSWORD_SIGNIN_DISABLED_ERROR } from '@/server/api/SigninApiService.js';
+import { MiUserProfile } from '@/models/_.js';
 import type * as misskey from 'misskey-js';
 
 /*
@@ -15,6 +17,7 @@ import type * as misskey from 'misskey-js';
  * - サインアップで発行されるユーザートークンは "Xissme" プレフィックス付き
  * - Xfolio → Xissmie のワンタイムログイン (admin/accounts/get-login-token, login-with-token, POST /login-with-token)
  * - パスワード変更は無効化されている (Xfolio 側で管理するため)
+ * - ID/PASS ログイン (`signin-flow`) は廃止され、ワンタイムトークン以外では入れない
  *
  * 本家 Misskey の取り込みでこれらが消えたり壊れたりしたら、ここが落ちる。
  */
@@ -176,20 +179,49 @@ describe('[Xissmie] ログイン', () => {
 		});
 	});
 
+	describe('signin-flow', () => {
+		test('正しいパスワードでも ID/PASS ではログインできない', async () => {
+			await failedApiCall({
+				endpoint: 'signin-flow',
+				parameters: { username: 'alice', password: 'alice1234' },
+				user: undefined,
+			}, {
+				status: 403,
+				code: PASSWORD_SIGNIN_DISABLED_ERROR.code,
+				id: PASSWORD_SIGNIN_DISABLED_ERROR.id,
+			});
+		});
+
+		test('ユーザー名だけの照会も拒否される', async () => {
+			await failedApiCall({
+				endpoint: 'signin-flow',
+				parameters: { username: 'alice' },
+				user: undefined,
+			}, {
+				status: 403,
+				code: PASSWORD_SIGNIN_DISABLED_ERROR.code,
+				id: PASSWORD_SIGNIN_DISABLED_ERROR.id,
+			});
+		});
+	});
+
 	describe('i/change-password', () => {
 		test('パスワードは変更されない (Xfolio 側で管理するため無効化)', async () => {
-			const res = await api('i/change-password', {
-				currentPassword: 'alice1234',
-				newPassword: 'changed1234',
-			}, alice);
-			assert.strictEqual(res.status, 204);
+			const db = await initTestDb(true);
+			try {
+				const before = await db.getRepository(MiUserProfile).findOneByOrFail({ userId: alice.id });
+				const res = await api('i/change-password', {
+					currentPassword: 'alice1234',
+					newPassword: 'changed1234',
+				}, alice);
+				assert.strictEqual(res.status, 204);
 
-			const signinWithOldPassword = await api('signin-flow', { username: 'alice', password: 'alice1234' });
-			assert.strictEqual(signinWithOldPassword.status, 200);
-			assert.strictEqual(signinWithOldPassword.body.finished, true);
-
-			const signinWithNewPassword = await api('signin-flow', { username: 'alice', password: 'changed1234' });
-			assert.notStrictEqual(signinWithNewPassword.status, 200);
+				const after = await db.getRepository(MiUserProfile).findOneByOrFail({ userId: alice.id });
+				assert.strictEqual(after.password, before.password);
+				assert.ok(after.password);
+			} finally {
+				await db.destroy();
+			}
 		});
 	});
 });
