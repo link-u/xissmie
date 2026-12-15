@@ -10,13 +10,11 @@ import * as crypto from 'node:crypto';
 import { encode as encodeToCbor } from 'cbor2';
 import * as OTPAuth from 'otpauth';
 import { loadConfig } from '@/config.js';
-import { api, signup, sendEnvUpdateRequest } from '../utils.js';
+import { api, failedApiCall, signup, sendEnvUpdateRequest } from '../utils.js';
+import { PASSWORD_SIGNIN_DISABLED_ERROR } from '@/server/api/SigninApiService.js';
 import type {
-	AuthenticationResponseJSON,
-	AuthenticatorAssertionResponseJSON,
 	AuthenticatorAttestationResponseJSON,
 	PublicKeyCredentialCreationOptionsJSON,
-	PublicKeyCredentialRequestOptionsJSON,
 	RegistrationResponseJSON,
 } from '@simplewebauthn/server';
 import type * as misskey from 'misskey-js';
@@ -37,13 +35,6 @@ describe('2要素認証', () => {
 	const coseEc2CrvP256 = 1;
 	const coseEc2X = '4932eaacc657565705e4287e7870ce3aad55545d99d35a98a472dc52880cfc8f';
 	const coseEc2Y = '5ca68303bf2c0433473e3d5cb8586bc2c8c43a4945a496fce8dbeda8b23ab0b1';
-
-	// private key only for testing
-	const pemToSign = '-----BEGIN EC PRIVATE KEY-----\n' +
-		'MHcCAQEEIHqe/keuXyolbXzgLOu+YFJjDBGWVgXc3QCXfyqwDPf2oAoGCCqGSM49\n' +
-		'AwEHoUQDQgAESTLqrMZXVlcF5Ch+eHDOOq1VVF2Z01qYpHLcUogM/I9cpoMDvywE\n' +
-		'M0c+PVy4WGvCyMQ6SUWklvzo2+2osjqwsQ==\n' +
-		'-----END EC PRIVATE KEY-----\n';
 
 	const otpToken = (secret: string): string => {
 		return OTPAuth.TOTP.generate({
@@ -135,48 +126,19 @@ describe('2要素認証', () => {
 		};
 	};
 
-	const signinWithSecurityKeyParam = (param: {
-		keyName: string,
-		credentialId: Buffer,
-		requestOptions: PublicKeyCredentialRequestOptionsJSON,
-	}): misskey.entities.SigninFlowRequest => {
-		// AuthenticatorAssertionResponse.authenticatorData
-		// https://developer.mozilla.org/en-US/docs/Web/API/AuthenticatorAssertionResponse/authenticatorData
-		const authenticatorData = Buffer.concat([
-			rpIdHash(),
-			Buffer.from([0x05]), // flags(1)
-			Buffer.from([0x00, 0x00, 0x00, 0x01]), // signCount(4)
-		]);
-		const clientDataJSONBuffer = Buffer.from(JSON.stringify({
-			type: 'webauthn.get',
-			challenge: param.requestOptions.challenge,
-			origin: config.scheme + '://' + config.host,
-			androidPackageName: 'org.mozilla.firefox',
-		}), 'utf-8');
-		const hashedclientDataJSON = crypto.createHash('sha256')
-			.update(clientDataJSONBuffer)
-			.digest();
-		const privateKey = crypto.createPrivateKey(pemToSign);
-		const signature = crypto.createSign('SHA256')
-			.update(Buffer.concat([authenticatorData, hashedclientDataJSON]))
-			.sign(privateKey);
-		return {
-			username,
-			password,
-			credential: <AuthenticationResponseJSON>{
-				id: param.credentialId.toString('base64url'),
-				rawId: param.credentialId.toString('base64url'),
-				response: <AuthenticatorAssertionResponseJSON>{
-					clientDataJSON: clientDataJSONBuffer.toString('base64url'),
-					authenticatorData: authenticatorData.toString('base64url'),
-					signature: signature.toString('base64url'),
-				},
-				clientExtensionResults: {},
-				type: 'public-key',
+	const assertPasswordSigninDisabled = async (extra: Partial<misskey.entities.SigninFlowRequest> = {}) => {
+		await failedApiCall({
+			endpoint: 'signin-flow',
+			parameters: {
+				...signinParam(),
+				...extra,
 			},
-			'g-recaptcha-response': null,
-			'hcaptcha-response': null,
-		};
+			user: undefined,
+		}, {
+			status: 403,
+			code: PASSWORD_SIGNIN_DISABLED_ERROR.code,
+			id: PASSWORD_SIGNIN_DISABLED_ERROR.id,
+		});
 	};
 
 	beforeAll(async () => {
@@ -187,7 +149,7 @@ describe('2要素認証', () => {
 		await sendEnvUpdateRequest({ key: 'MISSKEY_TEST_CHECK_DUPLICATED_TOTP', value: '' });
 	});
 
-	test('が設定でき、OTPでログインできる。', async () => {
+	test('が設定できる。ID/PASS と OTP ではログインできない。', async () => {
 		const registerResponse = await api('i/2fa/register', {
 			password,
 		}, alice);
@@ -202,22 +164,10 @@ describe('2要素認証', () => {
 		}, alice);
 		assert.strictEqual(doneResponse.status, 200);
 
-		const signinWithoutTokenResponse = await api('signin-flow', {
-			...signinParam(),
-		});
-		assert.strictEqual(signinWithoutTokenResponse.status, 200);
-		assert.deepStrictEqual(signinWithoutTokenResponse.body, {
-			finished: false,
-			next: 'totp',
-		});
-
-		const signinResponse = await api('signin-flow', {
-			...signinParam(),
+		await assertPasswordSigninDisabled();
+		await assertPasswordSigninDisabled({
 			token: otpToken(registerResponse.body.secret),
 		});
-		assert.strictEqual(signinResponse.status, 200);
-		assert.strictEqual(signinResponse.body.finished, true);
-		assert.notEqual(signinResponse.body.i, undefined);
 
 		// 後片付け
 		await api('i/2fa/unregister', {
@@ -226,7 +176,7 @@ describe('2要素認証', () => {
 		}, alice);
 	});
 
-	test('が設定でき、セキュリティキーでログインできる。', async () => {
+	test('が設定でき、セキュリティキーを登録できる。ID/PASS ではログインできない。', async () => {
 		const registerResponse = await api('i/2fa/register', {
 			password,
 		}, alice);
@@ -257,24 +207,7 @@ describe('2要素認証', () => {
 		assert.strictEqual(keyDoneResponse.body.id, credentialId.toString('base64url'));
 		assert.strictEqual(keyDoneResponse.body.name, keyName);
 
-		const signinResponse = await api('signin-flow', {
-			...signinParam(),
-		});
-		assert.strictEqual(signinResponse.status, 200);
-		assert.strictEqual(signinResponse.body.finished, false);
-		assert.strictEqual(signinResponse.body.next, 'passkey');
-		assert.notEqual(signinResponse.body.authRequest.challenge, undefined);
-		assert.notEqual(signinResponse.body.authRequest.allowCredentials, undefined);
-		assert.strictEqual(signinResponse.body.authRequest.allowCredentials && signinResponse.body.authRequest.allowCredentials[0]?.id, credentialId.toString('base64url'));
-
-		const signinResponse2 = await api('signin-flow', signinWithSecurityKeyParam({
-			keyName,
-			credentialId,
-			requestOptions: signinResponse.body.authRequest,
-		}));
-		assert.strictEqual(signinResponse2.status, 200);
-		assert.strictEqual(signinResponse2.body.finished, true);
-		assert.notEqual(signinResponse2.body.i, undefined);
+		await assertPasswordSigninDisabled();
 
 		// 後片付け
 		await api('i/2fa/unregister', {
@@ -283,7 +216,7 @@ describe('2要素認証', () => {
 		}, alice);
 	});
 
-	test('が設定でき、セキュリティキーでパスワードレスログインできる。', async () => {
+	test('が設定でき、パスワードレスを有効にできる。空パスワードでもログインできない。', async () => {
 		const registerResponse = await api('i/2fa/register', {
 			password,
 		}, alice);
@@ -319,27 +252,7 @@ describe('2要素認証', () => {
 		assert.strictEqual(iResponse.status, 200);
 		assert.strictEqual(iResponse.body.usePasswordLessLogin, true);
 
-		const signinResponse = await api('signin-flow', {
-			...signinParam(),
-			password: '',
-		});
-		assert.strictEqual(signinResponse.status, 200);
-		assert.strictEqual(signinResponse.body.finished, false);
-		assert.strictEqual(signinResponse.body.next, 'passkey');
-		assert.notEqual(signinResponse.body.authRequest.challenge, undefined);
-		assert.notEqual(signinResponse.body.authRequest.allowCredentials, undefined);
-
-		const signinResponse2 = await api('signin-flow', {
-			...signinWithSecurityKeyParam({
-				keyName,
-				credentialId,
-				requestOptions: signinResponse.body.authRequest,
-			} as any),
-			password: '',
-		});
-		assert.strictEqual(signinResponse2.status, 200);
-		assert.strictEqual(signinResponse2.body.finished, true);
-		assert.notEqual(signinResponse2.body.i, undefined);
+		await assertPasswordSigninDisabled({ password: '' });
 
 		// 後片付け
 		await api('i/2fa/unregister', {
@@ -443,13 +356,9 @@ describe('2要素認証', () => {
 		assert.strictEqual(afterIResponse.status, 200);
 		assert.strictEqual(afterIResponse.body.securityKeys, false);
 
-		const signinResponse = await api('signin-flow', {
-			...signinParam(),
+		await assertPasswordSigninDisabled({
 			token: otpToken(registerResponse.body.secret),
 		});
-		assert.strictEqual(signinResponse.status, 200);
-		assert.strictEqual(signinResponse.body.finished, true);
-		assert.notEqual(signinResponse.body.i, undefined);
 
 		// 後片付け
 		await api('i/2fa/unregister', {
@@ -458,7 +367,7 @@ describe('2要素認証', () => {
 		}, alice);
 	});
 
-	test('が設定でき、設定解除できる。（パスワードのみでログインできる。）', async () => {
+	test('が設定でき、設定解除できる。解除後も ID/PASS ではログインできない。', async () => {
 		const registerResponse = await api('i/2fa/register', {
 			password,
 		}, alice);
@@ -479,12 +388,7 @@ describe('2要素認証', () => {
 		}, alice);
 		assert.strictEqual(unregisterResponse.status, 204);
 
-		const signinResponse = await api('signin-flow', {
-			...signinParam(),
-		});
-		assert.strictEqual(signinResponse.status, 200);
-		assert.strictEqual(signinResponse.body.finished, true);
-		assert.notEqual(signinResponse.body.i, undefined);
+		await assertPasswordSigninDisabled();
 
 		// 後片付け
 		await api('i/2fa/unregister', {
@@ -493,9 +397,7 @@ describe('2要素認証', () => {
 		}, alice);
 	});
 
-	test('のTOTPトークンは一度使うと同じトークンは再利用できない。', async () => {
-		await sendEnvUpdateRequest({ key: 'MISSKEY_TEST_CHECK_DUPLICATED_TOTP', value: '1' });
-
+	test('は TOTP を付けても ID/PASS ログインとして拒否される。', async () => {
 		const registerResponse = await api('i/2fa/register', {
 			password,
 		}, alice);
@@ -507,13 +409,9 @@ describe('2要素認証', () => {
 		}, alice);
 		assert.strictEqual(doneResponse.status, 200);
 
-		const signinResponse = await api('signin-flow', {
-			...signinParam(),
+		await assertPasswordSigninDisabled({
 			token: sharedOtpToken,
 		});
-		assert.strictEqual(signinResponse.status, 403);
-
-		await sendEnvUpdateRequest({ key: 'MISSKEY_TEST_CHECK_DUPLICATED_TOTP', value: '' });
 
 		// 後片付け
 		await api('i/2fa/unregister', {

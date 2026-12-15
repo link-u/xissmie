@@ -10,7 +10,8 @@ import { describe, beforeAll, afterAll, test, expect, vi } from 'vitest';
 // node-fetch only supports it's own Blob yet
 // https://github.com/node-fetch/node-fetch/pull/1664
 import { Blob } from 'node-fetch';
-import { api, castAsError, initTestDb, post, relativeFetch, role, signup, simpleGet, uploadFile } from '../utils.js';
+import { api, castAsError, failedApiCall, initTestDb, post, relativeFetch, role, signup, simpleGet, uploadFile } from '../utils.js';
+import { PASSWORD_SIGNIN_DISABLED_ERROR } from '@/server/api/SigninApiService.js';
 import type * as misskey from 'misskey-js';
 import { MiUser } from '@/models/_.js';
 
@@ -110,34 +111,37 @@ describe('Endpoints', () => {
 	});
 
 	describe('signin-flow', () => {
-		test('間違ったパスワードでサインインできない', async () => {
-			const res = await api('signin-flow', {
-				username: 'test1',
-				password: 'bar',
-			});
-
-			assert.strictEqual(res.status, 403);
-		});
-
-		test('クエリをインジェクションできない', async () => {
-			const res = await api('signin-flow', {
-				username: 'test1',
-				// @ts-expect-error password must be string
-				password: {
-					$gt: '',
+		test('ID/PASS ではサインインできない', async () => {
+			await failedApiCall({
+				endpoint: 'signin-flow',
+				parameters: {
+					username: 'test1',
+					password: 'test1',
 				},
+				user: undefined,
+			}, {
+				status: 403,
+				code: PASSWORD_SIGNIN_DISABLED_ERROR.code,
+				id: PASSWORD_SIGNIN_DISABLED_ERROR.id,
 			});
-
-			assert.strictEqual(res.status, 400);
 		});
 
-		test('正しい情報でサインインできる', async () => {
-			const res = await api('signin-flow', {
-				username: 'test1',
-				password: 'test1',
+		test('パスワードをオブジェクトにしても照合前に拒否される', async () => {
+			await failedApiCall({
+				endpoint: 'signin-flow',
+				parameters: {
+					username: 'test1',
+					// @ts-expect-error password must be string
+					password: {
+						$gt: '',
+					},
+				},
+				user: undefined,
+			}, {
+				status: 403,
+				code: PASSWORD_SIGNIN_DISABLED_ERROR.code,
+				id: PASSWORD_SIGNIN_DISABLED_ERROR.id,
 			});
-
-			assert.strictEqual(res.status, 200);
 		});
 	});
 

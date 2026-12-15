@@ -1,6 +1,6 @@
 import { deepStrictEqual, strictEqual } from 'assert';
 import { vi } from 'vitest';
-import { readFile } from 'fs/promises';
+import { open, readFile, unlink, writeFile } from 'fs/promises';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import * as Misskey from 'misskey-js';
@@ -10,16 +10,19 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 export const ADMIN_PARAMS = { username: 'admin', password: 'admin' };
-const ADMIN_CACHE = new Map<Host, SigninResponse>();
+const ADMIN_CACHE = new Map<Host, Session>();
 
 await Promise.all([
 	fetchAdmin('a.test'),
 	fetchAdmin('b.test'),
 ]);
 
-type SigninResponse = Omit<Misskey.entities.SigninFlowResponse & { finished: true }, 'finished'>;
+type Session = {
+	id: string;
+	i: string;
+};
 
-export type LoginUser = SigninResponse & {
+export type LoginUser = Session & {
 	client: Misskey.api.APIClient;
 	username: string;
 	password: string;
@@ -56,27 +59,62 @@ export const WAIT_FOR_FEDERATION: WaitForOptions = { timeout: FEDERATION_TIMEOUT
 /** アカウント削除・凍結など、明らかに時間のかかる処理を待つ場合の {@link WAIT_FOR_FEDERATION} */
 export const WAIT_FOR_SLOW_FEDERATION: WaitForOptions = { timeout: 30000, interval: 500 };
 
-async function signin(
-	host: Host,
-	params: Misskey.entities.SigninFlowRequest,
-): Promise<SigninResponse> {
-	// wait for a second to prevent hit rate limit
-	await sleep(1000);
+function toLoginUser(host: Host, session: Session): LoginUser {
+	return {
+		...session,
+		client: new Misskey.api.APIClient({ origin: `https://${host}`, credential: session.i }),
+		...ADMIN_PARAMS,
+	};
+}
 
-	return await (new Misskey.api.APIClient({ origin: `https://${host}` }).request as Request)('signin-flow', params)
-		.then(res => {
-			strictEqual(res.finished, true);
-			if (params.username === ADMIN_PARAMS.username) ADMIN_CACHE.set(host, res);
-			return res;
-		})
-		.then(({ id, i }) => ({ id, i }))
-		.catch(async err => {
-			if (err.code === 'TOO_MANY_AUTHENTICATION_FAILURES') {
-				await sleep(Math.random() * 2000);
-				return await signin(host, params);
+/** テストファイルごとにモジュールが分かれるので、管理者セッションはファイル経由で共有する */
+function adminSessionPath(host: Host): string {
+	return `/tmp/misskey-fed-admin-${host}.json`;
+}
+
+async function readStoredSession(host: Host): Promise<Session | null> {
+	try {
+		const parsed = JSON.parse(await readFile(adminSessionPath(host), 'utf8')) as Partial<Session>;
+		if (typeof parsed.id !== 'string' || typeof parsed.i !== 'string') return null;
+		return { id: parsed.id, i: parsed.i };
+	} catch {
+		return null;
+	}
+}
+
+async function rememberSession(host: Host, session: Session): Promise<void> {
+	ADMIN_CACHE.set(host, session);
+	await writeFile(adminSessionPath(host), JSON.stringify(session));
+}
+
+function isAccessDenied(err: unknown): boolean {
+	if (err == null || typeof err !== 'object') return false;
+	const error = err as { code?: string; message?: string; info?: { e?: { message?: string } } };
+	if (error.code === 'ACCESS_DENIED') return true;
+	const message = error.message ?? error.info?.e?.message ?? '';
+	return message.toLowerCase().replace(/\.$/, '') === 'access denied';
+}
+
+async function withAdminLock<T>(host: Host, fn: () => Promise<T>): Promise<T> {
+	const lockPath = `/tmp/misskey-fed-admin-${host}.lock`;
+	const startedAt = Date.now();
+	while (true) {
+		try {
+			const handle = await open(lockPath, 'wx');
+			try {
+				return await fn();
+			} finally {
+				await handle.close();
+				await unlink(lockPath).catch(() => {});
 			}
-			throw err;
-		});
+		} catch (err) {
+			if (err == null || typeof err !== 'object' || (err as { code?: string }).code !== 'EEXIST') throw err;
+			if (Date.now() - startedAt > 30_000) {
+				throw new Error(`timed out waiting for admin lock on ${host}`);
+			}
+			await sleep(200);
+		}
+	}
 }
 
 async function createAdmin(host: Host): Promise<Misskey.entities.SignupResponse | undefined> {
@@ -97,40 +135,48 @@ async function createAdmin(host: Host): Promise<Misskey.entities.SignupResponse 
 		await client.request('admin/update-meta', {
 			federation: 'all',
 		}, res.token);
+		const session = ADMIN_CACHE.get(host);
+		if (session != null) await rememberSession(host, session);
 		return res;
 	}).catch(err => {
-		if (err.info.e.message === 'access denied') return undefined;
+		if (isAccessDenied(err)) return undefined;
 		throw err;
 	});
 }
 
 export async function fetchAdmin(host: Host): Promise<LoginUser> {
-	const admin = ADMIN_CACHE.get(host) ?? await signin(host, ADMIN_PARAMS)
-		.catch(async err => {
-			if (err.id === '6cc579cc-885d-43d8-95c2-b8c7fc963280') {
-				await createAdmin(host);
-				return await signin(host, ADMIN_PARAMS);
-			}
-			throw err;
-		});
+	const cached = ADMIN_CACHE.get(host) ?? await readStoredSession(host);
+	if (cached != null) {
+		ADMIN_CACHE.set(host, cached);
+		return toLoginUser(host, cached);
+	}
 
-	return {
-		...admin,
-		client: new Misskey.api.APIClient({ origin: `https://${host}`, credential: admin.i }),
-		...ADMIN_PARAMS,
-	};
+	return await withAdminLock(host, async () => {
+		const stored = ADMIN_CACHE.get(host) ?? await readStoredSession(host);
+		if (stored != null) {
+			ADMIN_CACHE.set(host, stored);
+			return toLoginUser(host, stored);
+		}
+
+		await createAdmin(host);
+		const created = ADMIN_CACHE.get(host) ?? await readStoredSession(host);
+		if (created == null) {
+			throw new Error(`Admin already exists on ${host}, but password sign-in is disabled so the session token cannot be recovered. Reset the federation database.`);
+		}
+		return toLoginUser(host, created);
+	});
 }
 
 export async function createAccount(host: Host): Promise<LoginUser> {
 	const username = crypto.randomUUID().replaceAll('-', '').substring(0, 20);
 	const password = crypto.randomUUID().replaceAll('-', '');
 	const admin = await fetchAdmin(host);
-	await admin.client.request('admin/accounts/create', { username, password });
-	const signinRes = await signin(host, { username, password });
+	const created = await admin.client.request('admin/accounts/create', { username, password });
 
 	return {
-		...signinRes,
-		client: new Misskey.api.APIClient({ origin: `https://${host}`, credential: signinRes.i }),
+		id: created.id,
+		i: created.token,
+		client: new Misskey.api.APIClient({ origin: `https://${host}`, credential: created.token }),
 		username,
 		password,
 	};

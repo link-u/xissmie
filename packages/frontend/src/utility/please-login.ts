@@ -52,7 +52,7 @@ export async function pleaseLogin(opts: {
 
 	// Xissmie: 閉じた会員向けのため「リモートの Misskey で開く / 共有」は出さない
 
-	const { dispose } = await popupAsyncWithDialog(import('@/components/MkSigninDialog.vue').then(x => x.default), {
+	const { dispose } = await popupAsyncWithDialog(import('@/components/MkXfolioSigninDialog.vue').then(x => x.default), {
 		autoSet: true,
 		message: opts.message ?? i18n.ts.signinRequired,
 		openOnRemote: undefined,

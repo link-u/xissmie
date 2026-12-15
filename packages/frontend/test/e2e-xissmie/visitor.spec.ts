@@ -6,9 +6,8 @@
 import { test, expect } from './fixtures.js';
 import {
 	ADMIN_SETUP_PASSWORD, XFOLIO_ORIGIN,
-	api, locateMkInput, openPasswordSignin, openSigninChooser, registerUser, resetState, signIn, visitHome, waitApiResponse,
+	locateMkInput, openSigninChooser, registerUser, resetState, visitHome, waitApiResponse,
 } from './utils.js';
-import type { RegisteredUser } from './utils.js';
 
 test.describe('サーバー初期設定', () => {
 	test.beforeEach(async () => {
@@ -63,14 +62,12 @@ test.describe('訪問者', () => {
 		await page.waitForURL(`${XFOLIO_ORIGIN}/mypage/xissmie_setting`);
 	});
 
-	test('ログインは Xfolio でのログインと ID/PASS でのログインを選ぶダイアログになる', async ({ page }) => {
+	test('ログインはクロスフォリオへの導線だけになる', async ({ page }) => {
 		await openSigninChooser(page);
 
 		await expect(page.getByTestId('xissmie-signin-with-xfolio')).toHaveAttribute('href', `${XFOLIO_ORIGIN}/mypage/xissmie_setting?from_xissmie=yes`);
-		await expect(page.getByTestId('xissmie-signin-find-credentials')).toHaveAttribute('href', `${XFOLIO_ORIGIN}/mypage/xissmie_setting`);
-		await expect(page.getByTestId('xissmie-signin-with-password')).toBeVisible();
-
-		// いきなり本家のユーザー名入力にはならない
+		await expect(page.getByTestId('xissmie-signin-with-password')).toHaveCount(0);
+		await expect(page.getByTestId('xissmie-signin-find-credentials')).toHaveCount(0);
 		await expect(page.getByTestId('signin-page-input')).toHaveCount(0);
 	});
 
@@ -78,38 +75,5 @@ test.describe('訪問者', () => {
 		await openSigninChooser(page);
 		await page.getByTestId('xissmie-signin-with-xfolio').click();
 		await page.waitForURL(`${XFOLIO_ORIGIN}/mypage/xissmie_setting?from_xissmie=yes`);
-	});
-});
-
-test.describe('ID/PASS でのログイン', () => {
-	let admin: RegisteredUser;
-	let alice: RegisteredUser;
-
-	test.beforeEach(async () => {
-		await resetState();
-		admin = await registerUser('admin', 'pass', true);
-		alice = await registerUser('alice', 'alice1234');
-	});
-
-	test('パスキーでのログインボタンは出ない', async ({ page }) => {
-		await openPasswordSignin(page);
-		await expect(locateMkInput(page, 'signin-username')).toBeVisible();
-		await expect(page.getByText('Sign in with Passkey')).toHaveCount(0);
-	});
-
-	test('ログインできる', async ({ page }) => {
-		await signIn(page, 'alice', 'alice1234');
-		// 表示に時間がかかるのでデフォルト秒数だとタイムアウトする
-		await page.getByTestId('user-setup-continue').waitFor({ state: 'visible', timeout: 30_000 });
-	});
-
-	test('凍結されたアカウントはログインできない', async ({ page }) => {
-		await api('admin/suspend-user', { i: admin.token, userId: alice.id });
-
-		await openPasswordSignin(page);
-		await locateMkInput(page, 'signin-username').fill('alice');
-		await page.keyboard.press('Enter');
-
-		await page.getByText('This account has been suspended due to').waitFor({ timeout: 10_000 });
 	});
 });

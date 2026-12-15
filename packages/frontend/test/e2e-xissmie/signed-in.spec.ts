@@ -16,9 +16,9 @@ test.use({ viewport: { width: 1400, height: 900 } });
 test.describe('ログイン直後', () => {
 	test.beforeEach(async ({ page }) => {
 		await resetState();
-		await registerUser('admin', 'pass', true);
-		await registerUser('alice', 'alice1234');
-		await signIn(page, 'alice', 'alice1234');
+		const admin = await registerUser('admin', 'pass', true);
+		const alice = await registerUser('alice', 'alice1234');
+		await signIn(page, admin, alice);
 	});
 
 	test('アカウントの初期設定ウィザードを最後まで進められる', async ({ page }) => {
@@ -45,12 +45,13 @@ test.describe('ログイン直後', () => {
 
 test.describe('初期設定後', () => {
 	let admin: RegisteredUser;
+	let alice: RegisteredUser;
 
 	test.beforeEach(async ({ page }) => {
 		await resetState();
 		admin = await registerUser('admin', 'pass', true);
-		await registerUser('alice', 'alice1234');
-		await signIn(page, 'alice', 'alice1234');
+		alice = await registerUser('alice', 'alice1234');
+		await signIn(page, admin, alice);
 		await closeUserSetupDialog(page);
 	});
 
