@@ -44,6 +44,19 @@ const TYPE_OCTET_STREAM = {
 	ext: null,
 };
 
+/**
+ * FFmpeg / ffprobe に渡さない ASF (WMV / WMA) 系の MIME Type
+ *
+ * [Xissmie] CVE-2026-154752 (ASF デマルチプレクサのスタックオーバーフロー) の暫定対策。
+ * 上流 Misskey にはない独自変更。本番環境の FFmpeg を修正版 (7.1.6 以降など) に更新できたら、
+ * この定数と detectType() 内のガードを取り除くこと。
+ */
+const FFMPEG_BLOCKED_ASF_MIMES: readonly string[] = [
+	'video/x-ms-asf',
+	'audio/x-ms-asf',
+	'application/vnd.ms-asf',
+];
+
 const TYPE_SVG = {
 	mime: 'image/svg+xml',
 	ext: 'svg',
@@ -401,6 +414,13 @@ export class FileInfoService {
 		const type = await fileType.fileTypeFromFile(path);
 
 		if (type) {
+			// [Xissmie] CVE-2026-154752 暫定対策: ASF は FFmpeg に解析させないよう、ffprobe より前に種別不明として扱う
+			// (video/* でなくなるため、サムネイル生成やセンシティブ判定でも FFmpeg を通らない)
+			if (FFMPEG_BLOCKED_ASF_MIMES.includes(type.mime)) {
+				this.logger.warn(`ASF file is treated as ${TYPE_OCTET_STREAM.mime} to avoid passing it to FFmpeg. File path: ${path}`);
+				return TYPE_OCTET_STREAM;
+			}
+
 		// XMLはSVGかもしれない
 			if (type.mime === 'application/xml' && await this.checkSvg(path)) {
 				return TYPE_SVG;
