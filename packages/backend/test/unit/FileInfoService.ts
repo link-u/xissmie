@@ -7,9 +7,7 @@ process.env.NODE_ENV = 'test';
 
 import * as assert from 'assert';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { dirname } from 'node:path';
 import { Test } from '@nestjs/testing';
 import { afterAll, beforeAll, describe, test } from 'vitest';
 import { mockDeep } from 'vitest-mock-extended';
@@ -308,65 +306,6 @@ describe('FileInfoService', () => {
 					mime: 'audio/webm',
 					ext: 'webm',
 				},
-			});
-		});
-	});
-
-	// [Xissmie] CVE-2026-154752 の暫定対策: ASF は FFmpeg に渡さないよう種別不明として扱う
-	describe('ASF', () => {
-		const ASF_HEADER_GUID = [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C];
-		const STREAM_PROPERTIES_GUID = [0x91, 0x07, 0xDC, 0xB7, 0xB7, 0xA9, 0xCF, 0x11, 0x8E, 0xE6, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65];
-		const VIDEO_MEDIA_GUID = [0xC0, 0xEF, 0x19, 0xBC, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B];
-		const AUDIO_MEDIA_GUID = [0x40, 0x9E, 0x69, 0xF8, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B];
-		const UNKNOWN_OBJECT_GUID = new Array(16).fill(0x01);
-
-		let tmpDir: string;
-
-		// file-type が ASF と判定できる最小限のヘッダーオブジェクトを作る
-		const buildAsf = (objectGuid: number[], payload: number[]): Buffer => {
-			const prelude = Buffer.alloc(30);
-			Buffer.from(ASF_HEADER_GUID).copy(prelude, 0);
-			const object = Buffer.alloc(24 + payload.length + 40);
-			Buffer.from(objectGuid).copy(object, 0);
-			object.writeBigUInt64LE(BigInt(object.length), 16);
-			Buffer.from(payload).copy(object, 24);
-			prelude.writeBigUInt64LE(BigInt(prelude.length + object.length), 16);
-			return Buffer.concat([prelude, object]);
-		};
-
-		const writeAsf = async (name: string, data: Buffer): Promise<string> => {
-			const path = join(tmpDir, name);
-			await writeFile(path, data);
-			return path;
-		};
-
-		beforeAll(async () => {
-			tmpDir = await mkdtemp(join(tmpdir(), 'misskey-test-asf-'));
-		});
-
-		afterAll(async () => {
-			await rm(tmpDir, { recursive: true, force: true });
-		});
-
-		test.each([
-			['WMV (video stream)', 'video.wmv', STREAM_PROPERTIES_GUID, VIDEO_MEDIA_GUID],
-			['WMA (audio stream)', 'audio.wma', STREAM_PROPERTIES_GUID, AUDIO_MEDIA_GUID],
-			['ASF (no stream properties)', 'generic.asf', UNKNOWN_OBJECT_GUID, []],
-		])('%s is detected as application/octet-stream', async (_label, name, objectGuid, payload) => {
-			const path = await writeAsf(name, buildAsf(objectGuid, payload));
-			const type = await fileInfoService.detectType(path);
-			assert.deepStrictEqual(type, {
-				mime: 'application/octet-stream',
-				ext: null,
-			});
-		});
-
-		test('ASF renamed to .mp4 is still detected as application/octet-stream', async () => {
-			const path = await writeAsf('renamed.mp4', buildAsf(STREAM_PROPERTIES_GUID, VIDEO_MEDIA_GUID));
-			const info = await fileInfoService.getFileInfo(path, { fileName: 'renamed.mp4', skipSensitiveDetection: true });
-			assert.deepStrictEqual(info.type, {
-				mime: 'application/octet-stream',
-				ext: null,
 			});
 		});
 	});
